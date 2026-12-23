@@ -13,6 +13,7 @@ permissions:
   contents: write
 jobs:
   publish:
+    if: github.repository == 'Wodecj/ClashMetaForWindows' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -29,12 +30,14 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v[0-9][A-Za-z0-9.-]*$ ]]
           test "$(gh run view "$BUILD_RUN_ID" --json conclusion --jq .conclusion)" = success
           test "$(gh run view "$BUILD_RUN_ID" --json workflowName --jq .workflowName)" = 'Windows Themes'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN_ID" --jq .path)" = '.github/workflows/windows-themes.yml'
+          test "$(gh run view "$BUILD_RUN_ID" --json headBranch --jq .headBranch)" = main
           gh run view "$BUILD_RUN_ID" --json headSha --jq .headSha > build-sha.txt
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$(cat build-sha.txt)"
           gh run download "$BUILD_RUN_ID" -D artifacts
           python3 - <<'PY'
           from pathlib import Path
-          import hashlib, shutil, json
+          import hashlib, shutil, json, os
           root=Path('artifacts')
           dist=Path('release-assets'); dist.mkdir()
           sha=Path('build-sha.txt').read_text().strip()
@@ -48,6 +51,14 @@ jobs:
                   assert hashlib.sha256((folder/name).read_bytes()).hexdigest()==digest
               installers=list(folder.glob('*-setup.exe'))
               assert len(installers)==1 and installers[0].stat().st_size>1_000_000
+              signed=root/f'Windows-Updater-{target}'
+              installer=installers[0]
+              published=installer.name.replace(' ','.')
+              assert published==f'Clash.Verge.Themes_{os.environ["RELEASE_TAG"][1:]}_x64-setup.exe'
+              assert (signed/'installer.sha256').read_text().strip()==hashlib.sha256(installer.read_bytes()).hexdigest()
+              signature=signed/'installer.exe.sig'
+              assert signature.stat().st_size>100
+              shutil.copyfile(signature,dist/f'{published}.sig')
               for file in folder.iterdir():
                   name=file.name
                   if name.startswith('SHA256SUMS-'): continue

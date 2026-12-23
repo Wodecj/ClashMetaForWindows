@@ -4,6 +4,11 @@ on:
     branches: [main]
     paths-ignore: ['.github/workflows/**']
   workflow_dispatch:
+    inputs:
+      signing_check:
+        description: Verify signing with a previously published installer only
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -11,6 +16,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    if: ${{ !inputs.signing_check }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,4 +63,96 @@ jobs:
         with:
           name: Windows-Themes-${{ matrix.target }}
           path: release-assets/*
+          retention-days: 30
+
+  sign:
+    name: Sign and verify Windows updater
+    needs: build
+    if: >-
+      always() && !cancelled() && github.repository == 'Wodecj/ClashMetaForWindows' &&
+      github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' || (inputs.signing_check && needs.build.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: ${{ !inputs.signing_check }}
+        with:
+          name: Windows-Themes-x86_64-pc-windows-msvc
+          path: unsigned
+      - name: Fetch an existing installer for verification only
+        if: inputs.signing_check
+        run: |
+          set -euo pipefail
+          mkdir unsigned
+          file=Clash.Verge.Themes_2.5.8-themes.2_x64-setup.exe
+          curl -fsSL --retry 3 "https://github.com/Wodecj/ClashMetaForWindows/releases/download/v2.5.8-themes.2/$file" -o "unsigned/$file"
+          echo "14f282463c619f3ff77d1042fe81dab9bd3aa9f1d145e7f1bea61f3224c80592  unsigned/$file" | sha256sum -c -
+      - name: Check installer and prepare pinned signing tools
+        env:
+          VERIFY_ONLY: ${{ inputs.signing_check || 'false' }}
+        run: |
+          set -euo pipefail
+          files=(unsigned/*-setup.exe)
+          [[ ${#files[@]} == 1 && -s "${files[0]}" && ! -L "${files[0]}" ]]
+          version=$(jq -er '.version' src-tauri/tauri.conf.json)
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            version=2.5.8-themes.2
+          else
+            [[ "$(tr -d '\r\n' < unsigned/SOURCE_COMMIT.txt)" == "$GITHUB_SHA" ]]
+            (cd unsigned && sha256sum -c SHA256SUMS-x86_64-pc-windows-msvc.txt)
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.-]*$ ]]
+          [[ "${files[0]##*/}" == *"_${version}_x64-setup.exe" ]]
+          mkdir signed
+          file="Clash.Verge.Themes_${version}_x64-setup.exe"
+          original=${files[0]##*/}
+          [[ "${original// /.}" == "$file" ]]
+          cp -- "${files[0]}" "signed/$file"
+          echo "INSTALLER=$file" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+          jq -er '.plugins.updater.pubkey' src-tauri/tauri.conf.json | base64 -d > "$RUNNER_TEMP/updater.pub"
+          cd "$RUNNER_TEMP"
+          # Integrity pins from pnpm-lock.yaml. No project code or install scripts run in this job.
+          get_cli() {
+            local pkg=$1 hash=$2 dir="node_modules/@tauri-apps/$1"
+            curl -fsSL --retry 3 "https://registry.npmjs.org/@tauri-apps/$pkg/-/$pkg-2.12.1.tgz" -o cli.tgz
+            [[ "$(openssl dgst -sha512 -binary cli.tgz | openssl base64 -A)" == "$hash" ]]
+            mkdir -p "$dir"
+            tar -xzf cli.tgz -C "$dir" --strip-components=1
+          }
+          get_cli cli 'kEDEiGzG+yAc5FeLxtXpES/VN+F2C8H0r4gDVtfRLKxT9np9101d9REG/Kgo2lr0hKi0IpDsODiHnU3+naOmLg=='
+          get_cli cli-linux-x64-gnu 'Z1QGPr49HJZMktu+Spu6Q1b/f9ANadXvqZZZt2645ua1x1ev6prOgp85eiGv2jRzohFEMLo6aJyaLjLUX5KIvA=='
+          curl -fsSL --retry 3 https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz -o minisign.tar.gz
+          echo 'a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  minisign.tar.gz' | sha256sum -c -
+          tar -xzf minisign.tar.gz minisign-linux/x86_64/minisign
+      - name: Sign the versioned installer with the Tauri updater key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          cd "$RUNNER_TEMP"
+          node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version "$APP_VERSION" "$GITHUB_WORKSPACE/signed/$INSTALLER" >/dev/null 2>&1
+      - name: Verify against the updater public key embedded in the app
+        run: |
+          set -euo pipefail
+          cp "signed/$INSTALLER.sig" signed/installer.exe.sig
+          base64 -d signed/installer.exe.sig > "$RUNNER_TEMP/check.minisig"
+          "$RUNNER_TEMP/minisign-linux/x86_64/minisign" -Vm "signed/$INSTALLER" -x "$RUNNER_TEMP/check.minisig" -p "$RUNNER_TEMP/updater.pub" -q
+          grep -Fq $'\tversion:'"$APP_VERSION" "$RUNNER_TEMP/check.minisig"
+          sha256sum "signed/$INSTALLER" | cut -d' ' -f1 > signed/installer.sha256
+          echo "Verified the Windows x64 updater signature for $APP_VERSION."
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !inputs.signing_check }}
+        with:
+          name: Windows-Updater-x86_64-pc-windows-msvc
+          path: |
+            signed/installer.exe.sig
+            signed/installer.sha256
+          if-no-files-found: error
           retention-days: 30
