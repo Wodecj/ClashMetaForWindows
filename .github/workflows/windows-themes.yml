@@ -2,6 +2,7 @@ name: Windows Themes
 on:
   push:
     branches: [main]
+    tags: ['v*.*.*-themes.*']
     paths-ignore: ['.github/workflows/**']
   workflow_dispatch:
     inputs:
@@ -16,7 +17,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    if: ${{ !inputs.signing_check }}
+    if: >-
+      inputs.signing_check != true &&
+      (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced))
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +31,25 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v6
+      - name: Check release tag against the application version
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-themes\.(0|[1-9][0-9]*)$ ]]
+          python - <<'PY'
+          import json, os, pathlib, tomllib
+          expected = os.environ["RELEASE_TAG"][1:]
+          for config in ("src-tauri/tauri.conf.json", "package.json"):
+              if json.loads(pathlib.Path(config).read_text(encoding="utf-8"))["version"] != expected:
+                  raise SystemExit(f"Tag does not match {config}")
+          if tomllib.loads(pathlib.Path("src-tauri/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"] != expected:
+              raise SystemExit("Tag does not match Cargo.toml")
+          PY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha | tr -d '\r')" = "$GITHUB_SHA"
       - uses: actions/setup-node@v6
         with:
           node-version: '24.21.0'
@@ -70,7 +92,7 @@ jobs:
     needs: build
     if: >-
       always() && !cancelled() && github.repository == 'Wodecj/ClashMetaForWindows' &&
-      github.ref == 'refs/heads/main' &&
+      (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced)) &&
       (needs.build.result == 'success' || (inputs.signing_check && needs.build.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -147,6 +169,29 @@ jobs:
           grep -Fq $'\tversion:'"$APP_VERSION" "$RUNNER_TEMP/check.minisig"
           sha256sum "signed/$INSTALLER" | cut -d' ' -f1 > signed/installer.sha256
           echo "Verified the Windows x64 updater signature for $APP_VERSION."
+      - name: Generate and check the Windows updater manifest
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, pathlib
+          out = pathlib.Path("signed")
+          version = os.environ["APP_VERSION"]
+          file = os.environ["INSTALLER"]
+          url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases"
+          config = json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text())
+          assert config["plugins"]["updater"]["endpoints"] == [f"{url}/latest/download/latest.json"]
+          sig = (out / "installer.exe.sig").read_text().strip()
+          target = {"url": f"{url}/download/v{version}/{file}", "signature": sig}
+          data = {
+              "version": version,
+              "notes": f"Clash Verge Themes {version} (x64)\n\n{url}/tag/v{version}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+              "platforms": {p: target for p in ("windows-x86_64", "windows-x86_64-nsis")},
+          }
+          (out / "latest.json").write_text(json.dumps(data, indent=2) + "\n")
+          PY
+          jq -er '.platforms["windows-x86_64-nsis"].signature' signed/latest.json | base64 -d | cmp - "$RUNNER_TEMP/check.minisig"
+          echo "Verified latest.json against the client endpoint and installer signature."
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !inputs.signing_check }}
         with:
@@ -154,5 +199,16 @@ jobs:
           path: |
             signed/installer.exe.sig
             signed/installer.sha256
+            signed/latest.json
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    needs: [build, sign]
+    if: >-
+      github.repository == 'Wodecj/ClashMetaForWindows' &&
+      github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/publish-windows-themes.yml

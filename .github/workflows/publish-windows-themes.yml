@@ -1,5 +1,7 @@
 name: Publish verified Windows Themes
 on:
+  workflow_call:
+  # Manual runs verify an existing build without publishing it.
   workflow_dispatch:
     inputs:
       run_id:
@@ -13,27 +15,35 @@ permissions:
   contents: write
 jobs:
   publish:
-    if: github.repository == 'Wodecj/ClashMetaForWindows' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'Wodecj/ClashMetaForWindows' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: Wodecj/ClashMetaForWindows
-      BUILD_RUN_ID: ${{ inputs.run_id }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
+      BUILD_RUN_ID: ${{ github.event_name == 'push' && github.run_id || inputs.run_id }}
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
     steps:
-      - uses: actions/checkout@v6
-      - name: Download and verify successful build
+      - name: Verify tag, workflow and source commit
         shell: bash
         run: |
           set -euo pipefail
           [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
-          [[ "$RELEASE_TAG" =~ ^v[0-9][A-Za-z0-9.-]*$ ]]
-          test "$(gh run view "$BUILD_RUN_ID" --json conclusion --jq .conclusion)" = success
-          test "$(gh run view "$BUILD_RUN_ID" --json workflowName --jq .workflowName)" = 'Windows Themes'
-          test "$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN_ID" --jq .path)" = '.github/workflows/windows-themes.yml'
-          test "$(gh run view "$BUILD_RUN_ID" --json headBranch --jq .headBranch)" = main
-          gh run view "$BUILD_RUN_ID" --json headSha --jq .headSha > build-sha.txt
-          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$(cat build-sha.txt)"
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-themes\.(0|[1-9][0-9]*)$ ]]
+          build=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN_ID")
+          test "$(jq -r .path <<<"$build")" = '.github/workflows/windows-themes.yml'
+          BUILD_SHA=$(jq -er .head_sha <<<"$build")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # The caller's build jobs succeeded, but the current run is still publishing.
+            test "$BUILD_RUN_ID" = "$GITHUB_RUN_ID"
+            test "$BUILD_SHA" = "$GITHUB_SHA"
+          else
+            test "$(jq -r .conclusion <<<"$build")" = success
+          fi
+          test "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)" = "$BUILD_SHA"
+          echo "$BUILD_SHA" > build-sha.txt
           gh run download "$BUILD_RUN_ID" -D artifacts
           python3 - <<'PY'
           from pathlib import Path
@@ -59,6 +69,13 @@ jobs:
               signature=signed/'installer.exe.sig'
               assert signature.stat().st_size>100
               shutil.copyfile(signature,dist/f'{published}.sig')
+              manifest=json.loads((signed/'latest.json').read_text())
+              tag=os.environ['RELEASE_TAG']
+              assert manifest['version']==tag[1:]
+              url=f"https://github.com/Wodecj/ClashMetaForWindows/releases/download/{tag}/{published}"
+              for key in ['windows-x86_64', 'windows-x86_64-nsis']:
+                  assert manifest['platforms'][key]=={'url':url,'signature':signature.read_text().strip()}
+              shutil.copyfile(signed/'latest.json',dist/'latest.json')
               for file in folder.iterdir():
                   name=file.name
                   if name.startswith('SHA256SUMS-'): continue
@@ -103,5 +120,11 @@ jobs:
           (dist/'THIRD-PARTY-SOURCES.json').write_text(json.dumps(sources,indent=2)+'\n')
           (dist/'SHA256SUMS.txt').write_text(''.join(f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n' for f in sorted(dist.iterdir()) if f.name!='SHA256SUMS.txt'))
           PY
-      - name: Upload verified installers and sources
-        run: gh release upload "$RELEASE_TAG" --clobber release-assets/*
+      - name: Publish a new release as GitHub Actions
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+            --title "Clash Verge Themes Windows x64 $RELEASE_TAG" release-assets/*
