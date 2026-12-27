@@ -21,6 +21,7 @@ ManifestDPIAwareness PerMonitorV2
 !include "FileAssociation.nsh"
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
+!include "Win\RestartManager.nsh"
 !include "WinVer.nsh"
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
@@ -69,6 +70,7 @@ ${StrLoc}
 
 Var PassiveMode
 Var UpdateMode
+Var KeepAutoLaunch
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
@@ -76,6 +78,12 @@ Var VC_REDIST_URL
 Var VC_REDIST_EXE
 Var VC_RUNTIME_READY
 Var VC_RUNTIME_NEEDED
+Var ServiceExisted
+Var ServiceStartType
+Var ServiceWasRunning
+Var ExistingVersionKind
+Var Webview2DownloadResult
+Var Webview2InstallExitCode
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -209,13 +217,13 @@ Function PageReinstall
   ; Compare this installar version with the existing installation
   ; and modify the messages presented to the user accordingly
   compare_version:
-  StrCpy $R4 "$(older)"
+  StrCpy $ExistingVersionKind "$(older)"
   ${If} $WixMode = 1
     ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
   ${Else}
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ${EndIf}
-  ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
+  ${IfThen} $R0 == "" ${|} StrCpy $ExistingVersionKind "$(unknown)" ${|}
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
@@ -332,6 +340,11 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
+    ${If} $R0 = 1
+      StrCpy $KeepAutoLaunch 1
+    ${EndIf}
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
     HideWindow
     ClearErrors
 
@@ -342,6 +355,7 @@ Function PageLeaveReinstall
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
+      ${IfThen} $KeepAutoLaunch = 1 ${|} StrCpy $R1 "$R1 /KEEPAUTOLAUNCH" ${|}
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
       StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
       ExecWait '$R1' $0
@@ -368,7 +382,10 @@ Function PageLeaveReinstall
       MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
       Abort
     ${EndIf}
+    Return
+
   reinst_done:
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 FunctionEnd
 
 ; 5. Choose install directory page
@@ -460,6 +477,37 @@ FunctionEnd
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+!ifdef LANG_ENGLISH
+  LangString serviceReinstallFailed ${LANG_ENGLISH} "The ${PRODUCTNAME} Service could not be reinstalled (code $0). Open ${PRODUCTNAME} and reinstall the Service to restore Service mode."
+!endif
+!ifdef LANG_SIMPCHINESE
+  LangString serviceReinstallFailed ${LANG_SIMPCHINESE} "${PRODUCTNAME} 服务重装失败（代码 $0）。请打开 ${PRODUCTNAME} 重新安装服务以恢复服务模式。"
+!endif
+!ifdef LANG_RUSSIAN
+  LangString serviceReinstallFailed ${LANG_RUSSIAN} "Не удалось переустановить службу ${PRODUCTNAME} (код $0). Откройте ${PRODUCTNAME} и переустановите службу, чтобы восстановить режим службы."
+!endif
+!ifdef LANG_VIETNAMESE
+  LangString serviceReinstallFailed ${LANG_VIETNAMESE} "Không thể cài lại dịch vụ ${PRODUCTNAME} (mã $0). Hãy mở ${PRODUCTNAME} và cài lại dịch vụ để khôi phục chế độ dịch vụ."
+!endif
+
+!macro RecordVergeService
+  StrCpy $ServiceExisted 0
+  StrCpy $ServiceStartType ""
+  StrCpy $ServiceWasRunning 1
+  SimpleSC::ExistsService "clash_verge_service"
+  Pop $0
+  ${If} $0 == 0
+    StrCpy $ServiceExisted 1
+    SimpleSC::GetServiceStartType "clash_verge_service"
+    Pop $0
+    Pop $1
+    ${IfThen} $0 == 0 ${|} StrCpy $ServiceStartType $1 ${|}
+    SimpleSC::ServiceIsRunning "clash_verge_service"
+    Pop $0
+    Pop $1
+    ${IfThen} $0 == 0 ${|} StrCpy $ServiceWasRunning $1 ${|}
+  ${EndIf}
+!macroend
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -477,6 +525,9 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ; Recorded before the reinstall page can run the previous uninstaller, which removes the Service.
+  !insertmacro RecordVergeService
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     ; Auto-update forwards the app's UI language as `/LANG=<NSIS-lang-id>` so
     ; the installer uses it directly and skips the interactive language
@@ -487,6 +538,7 @@ Function .onInit
       ${If} $0 == "1033"
       ${OrIf} $0 == "1049"
       ${OrIf} $0 == "2052"
+      ${OrIf} $0 == "1066"
         StrCpy $LANGUAGE $0
       ${Else}
         !insertmacro MUI_LANGDLL_DISPLAY
@@ -657,6 +709,36 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Reinstalls the Service with the bundled cores, then restores the recorded start type and stopped state.
+!macro ReinstallVergeService
+  StrCpy $R0 '"$INSTDIR\resources\clash-verge-service-install.exe" --install-service'
+  !ifdef MIHOMO_SHA256
+    StrCpy $R0 '$R0 --install-core "$INSTDIR\verge-mihomo.exe" --sha256 "${MIHOMO_SHA256}"'
+  !endif
+  !ifdef MIHOMO_ALPHA_SHA256
+    StrCpy $R0 '$R0 --install-core "$INSTDIR\verge-mihomo-alpha.exe" --sha256 "${MIHOMO_ALPHA_SHA256}"'
+  !endif
+  DetailPrint "Reinstalling ${PRODUCTNAME} Service..."
+  nsExec::ExecToLog $R0
+  Pop $0
+  ${If} $0 == 0
+  ${AndIf} $ServiceStartType != ""
+  ${AndIf} $ServiceStartType != 2
+    SimpleSC::SetServiceStartType "clash_verge_service" $ServiceStartType
+    Pop $0
+  ${EndIf}
+  ${If} $0 == 0
+  ${AndIf} $ServiceWasRunning == 0
+    SimpleSC::StopService "clash_verge_service" 1 30
+    Pop $0
+  ${EndIf}
+  ${If} $0 != 0
+    DetailPrint "Reinstalling ${PRODUCTNAME} Service failed ($0)"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(serviceReinstallFailed)" /SD IDOK
+    SetErrorLevel 2
+  ${EndIf}
+!macroend
+
 !macro RemoveVergeService
   ; Check if the service exists
   SimpleSC::ExistsService "clash_verge_service"
@@ -820,8 +902,8 @@ Section WebView2
         Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
         DetailPrint "$(webview2Downloading)"
         NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Pop $0
-        ${If} $0 == "success"
+        Pop $Webview2DownloadResult
+        ${If} $Webview2DownloadResult == "success"
           DetailPrint "$(webview2DownloadSuccess)"
         ${Else}
           DetailPrint "$(webview2DownloadError)"
@@ -852,8 +934,8 @@ Section WebView2
       install_webview2:
         DetailPrint "$(installingWebview2)"
         ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
-        ${If} $1 = 0
+        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $Webview2InstallExitCode
+        ${If} $Webview2InstallExitCode = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
           DetailPrint "$(webview2InstallError)"
@@ -878,8 +960,8 @@ Section WebView2
           ${If} $R1 != ""
             ; Chromium updater docs: https://source.chromium.org/chromium/chromium/src/+/main:docs/updater/user_manual.md
             ; Modified from "HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft EdgeWebView\ModifyPath"
-            ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
-            ${If} $1 = 0
+            ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $Webview2InstallExitCode
+            ${If} $Webview2InstallExitCode = 0
               DetailPrint "$(webview2InstallSuccess)"
             ${Else}
               MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
@@ -901,8 +983,7 @@ Section Install
 
   nsExec::Exec 'netsh int tcp res'
 
-  !include "Win\RestartManager.nsh"
-  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro CheckAllVergeProcesses
 
   ; Ensure startup folders exist
@@ -916,34 +997,10 @@ Section Install
 
   ; Remove stale window-state files
   DetailPrint "Removing window-state.json / .window-state.json"
-  Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\window-state.json"
-  Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\.window-state.json"
-
-  ; Clean legacy auto-launch registry entries
-  StrCpy $R1 "Software\Microsoft\Windows\CurrentVersion\Run"
+  Delete "$APPDATA\${BUNDLEID}\window-state.json"
+  Delete "$APPDATA\${BUNDLEID}\.window-state.json"
 
   SetRegView 64
-  ReadRegStr $R2 HKCU "$R1" "Clash Verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKCU "$R1" "Clash Verge"
-  ${EndIf}
-  ReadRegStr $R2 HKLM "$R1" "Clash Verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKLM "$R1" "Clash Verge"
-  ${EndIf}
-  ReadRegStr $R2 HKCU "$R1" "clash-verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKCU "$R1" "clash-verge"
-  ${EndIf}
-  ReadRegStr $R2 HKLM "$R1" "clash-verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKLM "$R1" "clash-verge"
-  ${EndIf}
-
-  ; Remove legacy executables
-  IfFileExists "$INSTDIR\Clash Verge.exe" 0 +2
-    Delete "$INSTDIR\Clash Verge.exe"
-
   !insertmacro SetContext
 
   ; Copy main executable
@@ -980,7 +1037,11 @@ Section Install
     ${IfThen} $0 != 0 ${|} DetailPrint "Staging verge-mihomo-alpha returned $0" ${|}
   !endif
 
-  !insertmacro StartVergeService
+  ${If} $ServiceExisted = 1
+    !insertmacro ReinstallVergeService
+  ${Else}
+    !insertmacro StartVergeService
+  ${EndIf}
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -1093,6 +1154,11 @@ Function un.onInit
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
+
+  ${GetOptions} $CMDLINE "/KEEPAUTOLAUNCH" $KeepAutoLaunch
+  ${IfNot} ${Errors}
+    StrCpy $KeepAutoLaunch 1
+  ${EndIf}
 FunctionEnd
 
 Section Uninstall
@@ -1101,41 +1167,17 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro CheckAllVergeProcesses
   !insertmacro RemoveVergeService
 
   ; Remove cached window state files
   DetailPrint "Removing window-state.json / .window-state.json"
   SetShellVarContext current
-  Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\window-state.json"
-  Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\.window-state.json"
-
-  ; Clean legacy auto-launch registry entries
-  StrCpy $R1 "Software\Microsoft\Windows\CurrentVersion\Run"
+  Delete "$APPDATA\${BUNDLEID}\window-state.json"
+  Delete "$APPDATA\${BUNDLEID}\.window-state.json"
 
   SetRegView 64
-  ReadRegStr $R2 HKCU "$R1" "Clash Verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKCU "$R1" "Clash Verge"
-  ${EndIf}
-  ReadRegStr $R2 HKLM "$R1" "Clash Verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKLM "$R1" "Clash Verge"
-  ${EndIf}
-  ReadRegStr $R2 HKCU "$R1" "clash-verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKCU "$R1" "clash-verge"
-  ${EndIf}
-  ReadRegStr $R2 HKLM "$R1" "clash-verge"
-  ${If} $R2 != ""
-    DeleteRegValue HKLM "$R1" "clash-verge"
-  ${EndIf}
-
-  ; Remove legacy executables
-  IfFileExists "$INSTDIR\Clash Verge.exe" 0 +2
-    Delete "$INSTDIR\Clash Verge.exe"
-
   !insertmacro SetContext
 
   ; Delete the app directory and its content from disk
@@ -1207,66 +1249,6 @@ Section Uninstall
       !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
-
-    ; Remove legacy public desktop shortcuts
-    Delete "C:\Users\Public\Desktop\Clash Verge.lnk"
-    Delete "C:\Users\Public\Desktop\clash-verge.lnk"
-
-    ; Remove legacy shortcuts from all user desktops
-    DetailPrint "Removing ${PRODUCTNAME} shortcuts from all user desktops..."
-    SetRegView 64
-    StrCpy $R1 0
-    LegacyUserLoop:
-      EnumRegKey $R2 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" $R1
-      ${If} $R2 == ""
-        Goto LegacyUserDone
-      ${EndIf}
-      ReadRegStr $R3 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$R2" "ProfileImagePath"
-      ${If} $R3 != ""
-        StrCpy $R4 "$R3\Desktop"
-        Delete "$R4\Clash Verge.lnk"
-        Delete "$R4\clash-verge.lnk"
-      ${EndIf}
-      IntOp $R1 $R1 + 1
-      Goto LegacyUserLoop
-    LegacyUserDone:
-    !insertmacro SetContext
-
-    ; Remove legacy start menu folders
-    SetShellVarContext current
-    RMDir /r /REBOOTOK "$SMPROGRAMS\Clash Verge"
-    RMDir /r /REBOOTOK "$SMPROGRAMS\clash-verge"
-    !insertmacro SetContext
-    RMDir /r /REBOOTOK "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Clash Verge"
-    RMDir /r /REBOOTOK "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\clash-verge"
-
-    ; Clean legacy registry keys
-    SetRegView 64
-    DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Clash Verge.exe"
-    DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\clash-verge.exe"
-    DeleteRegKey HKLM "Software\Clash Verge Rev"
-    DeleteRegKey HKLM "Software\Clash Verge"
-    DeleteRegKey HKCU "Software\Clash Verge Rev"
-    DeleteRegKey HKCU "Software\Clash Verge"
-    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashVerge"
-    DeleteRegKey HKCU "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge"
-
-    StrCpy $R1 0
-    LegacyUninstallLoop:
-      EnumRegKey $R2 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" $R1
-      ${If} $R2 == ""
-        Goto LegacyUninstallDone
-      ${EndIf}
-      ReadRegStr $R3 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R2" "DisplayName"
-      ${If} $R3 != ""
-        StrCmp $R3 "Clash Verge" 0 +3
-        StrCmp $R3 "clash-verge" 0 +2
-        DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R2"
-      ${EndIf}
-      IntOp $R1 $R1 + 1
-      Goto LegacyUninstallLoop
-    LegacyUninstallDone:
-    !insertmacro SetContext
   ${EndIf}
 
   ; Remove registry information for add/remove programs
@@ -1284,6 +1266,24 @@ Section Uninstall
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  ${EndIf}
+
+  ${If} $UpdateMode <> 1
+  ${AndIf} $KeepAutoLaunch <> 1
+    ; UAC can run the uninstaller under a different account from the desktop user.
+    StrCpy $R0 0
+    ${Do}
+      EnumRegKey $R1 HKU "" $R0
+      ${If} $R1 == ""
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $R3 "$R1\Software\Microsoft\Windows\CurrentVersion\Run"
+      ReadRegStr $R2 HKU "$R3" "Clash Verge Auto Launch"
+      ${If} $R2 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+        DeleteRegValue HKU "$R3" "Clash Verge Auto Launch"
+      ${EndIf}
+      IntOp $R0 $R0 + 1
+    ${Loop}
   ${EndIf}
 
   ; Delete app data if the checkbox is selected

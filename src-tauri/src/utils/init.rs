@@ -1,5 +1,8 @@
 use crate::{
-    config::{Config, IClashTemp, IProfiles, IVerge},
+    config::{
+        Config, IClashTemp, IProfiles, IVerge,
+        profiles::{raise_short_update_intervals, save_profiles},
+    },
     constants,
     core::handle,
     logging,
@@ -266,9 +269,9 @@ pub async fn migrate_short_update_intervals() -> Result<()> {
             if profiles.items.is_none() {
                 anyhow::bail!("profiles.yaml was not loaded; refusing to record the migration as done");
             }
-            let raised = profiles.raise_short_update_intervals(min);
+            let raised = raise_short_update_intervals(&mut profiles, min);
             if raised > 0 {
-                profiles.save_file().await?;
+                save_profiles(&profiles).await?;
             }
             Ok((profiles, raised))
         })
@@ -354,7 +357,6 @@ pub(super) async fn init_dns_config() -> Result<()> {
                 Value::String("*.arpa".into()),
                 Value::String("time.*.com".into()),
                 Value::String("ntp.*.com".into()),
-                Value::String("time.*.com".into()),
                 Value::String("+.market.xiaomi.com".into()),
                 Value::String("localhost.ptlogin2.qq.com".into()),
                 Value::String("*.msftncsi.com".into()),
@@ -509,11 +511,9 @@ pub async fn init_resources() -> Result<()> {
     let app_dir = dirs::app_home_dir()?;
     let res_dir = dirs::app_resources_dir()?;
 
-    if !app_dir.exists() {
-        std::mem::drop(fs::create_dir_all(&app_dir).await);
-    }
+    // app_home is created by `ensure_directories` in `init_config`, which always runs first.
     if !res_dir.exists() {
-        std::mem::drop(fs::create_dir_all(&res_dir).await);
+        fs::create_dir_all(&res_dir).await?;
     }
 
     let file_list = ["Country.mmdb", "ASN.mmdb", "geoip.dat", "geosite.dat"];
@@ -556,13 +556,13 @@ pub fn init_scheme() -> Result<()> {
     let app_exe = app_exe.to_string_lossy().into_owned();
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (clash, _) = hkcu.create_subkey("Software\\Classes\\Clash")?;
-    clash.set_value("", &"Clash Verge")?;
-    clash.set_value("URL Protocol", &"Clash Verge URL Scheme Protocol")?;
-    let (default_icon, _) = hkcu.create_subkey("Software\\Classes\\Clash\\DefaultIcon")?;
+    let (clash, _) = hkcu.create_subkey("Software\\Classes\\clash-themes")?;
+    clash.set_value("", &"Clash Verge Themes")?;
+    clash.set_value("URL Protocol", &"Clash Verge Themes URL Scheme Protocol")?;
+    let (default_icon, _) = hkcu.create_subkey("Software\\Classes\\clash-themes\\DefaultIcon")?;
     default_icon.set_value("", &app_exe)?;
-    let (command, _) = hkcu.create_subkey("Software\\Classes\\Clash\\Shell\\Open\\Command")?;
-    command.set_value("", &format!("{app_exe} \"%1\""))?;
+    let (command, _) = hkcu.create_subkey("Software\\Classes\\clash-themes\\Shell\\Open\\Command")?;
+    command.set_value("", &format!("\"{app_exe}\" \"%1\""))?;
 
     Ok(())
 }

@@ -1,7 +1,7 @@
 <h1 align="center">
   <img src="./src-tauri/icons/icon.png" alt="Clash" width="128" />
   <br>
-  Continuation of <a href="https://github.com/zzzgydi/clash-verge">Clash Verge</a>
+  Clash Verge Themes for Windows x64
   <br>
 </h1>
 
@@ -21,6 +21,10 @@ A Clash Meta GUI based on <a href="https://github.com/tauri-apps/tauri">Tauri</a
   <a href="./README.md">简体中文</a>
 </p>
 
+基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v2.6.0) 的 Windows x64 社区版。可在「设置 → 主题」选择本地背景图、显示方式和遮罩浓度。配置目录与官方版分开，两个版本共用系统服务，请先退出另一版本。
+
+**[下载主题版安装包](https://github.com/Wodecj/ClashMetaForWindows/releases/latest)** · [更新记录](Changelog.md) · [开发与打包](DEVELOPMENT-Themes.md) · [许可说明](NOTICE-Themes.md)
+
 ## Preview
 
 | Dark                             | Light                             |
@@ -29,12 +33,11 @@ A Clash Meta GUI based on <a href="https://github.com/tauri-apps/tauri">Tauri</a
 
 ## Install
 
-请到发布页面下载对应的安装包：[Release page](https://github.com/clash-verge-rev/clash-verge-rev/releases)<br>
-Go to the [Release page](https://github.com/clash-verge-rev/clash-verge-rev/releases) to download the corresponding installation package<br>
-Supports Windows (x64/x86), Linux (x64/arm64) and macOS 11+ (intel/apple).
-支持 Windows (x64/x86)、Linux (x64/arm64) 和 macOS 11+ (intel/apple)。
+从 [Themes 发布页](https://github.com/Wodecj/ClashMetaForWindows/releases/latest) 下载以 `_x64-setup.exe` 结尾的文件。默认关闭自动检查更新，可在设置中手动检查。
 
-#### 我应当怎样选择发行版
+Download the Windows x64 installer from [Themes releases](https://github.com/Wodecj/ClashMetaForWindows/releases/latest). Choose a wallpaper under Settings → Theme. Close any running Clash Verge instance before installation.
+
+#### 上游项目的其他版本
 
 | 版本        | 特征                                     | 链接                                                                                   |
 | :---------- | :--------------------------------------- | :------------------------------------------------------------------------------------- |
@@ -76,6 +79,17 @@ Supports Windows (x64/x86), Linux (x64/arm64) and macOS 11+ (intel/apple).
 - 🎁 高级套餐免费试用 14 天，先体验后付费：👉 [立即试用](https://gptkefu.com)
 - 📢 智能客服TG 频道：[@crisp_ai](https://t.me/crisp_ai)
 
+### ⚡️ [Anyuse —— 给 AI Agent 一站打通海内外搜索、社媒追踪与多模态 API](https://anyuse.app/?utm_source=clash-verge-rev)
+
+> 翻出去用 AI，网络只是第一步——更烦的是每个海外工具都要单独注册、过风控、绑外币卡、买包月订阅。用一个 Anyuse 账号，把这些外部能力一次接进你的 Agent。
+
+- 📡 **海内外社媒追踪与内容读取**：免养号、免折腾反爬，直接追踪 **X (Twitter)、YouTube、TikTok、Instagram** 及 **小红书、抖音、公众号** 的账号动态、帖子、评论与热点趋势。
+- 🌐 **实时联网搜索与网页抓取**：聚合 **Google、Exa、Tavily、Firecrawl、Jina** 等搜索与网页解析能力（能力目录持续更新），让 AI 随时拿到一手公开信息。
+- 🎨 **主流生图 / 生视频 / 多模态统一调用**：一个入口调用 **GPT Image、Flux、Seedream、Kling、Seedance** 等多模态模型，以及语音合成/转写、文档转换与 OCR，不用到处开会员。
+- 🔌 **原生支持 MCP / CLI / HTTP API**：一条配置直连 **Claude Code、Codex、Cursor、Claude.ai、Cherry Studio、OpenClaw** 等主流客户端，也支持 @anyuse/cli 与标准 API 接入脚本。
+- 💳 **支持支付宝 / 微信充值，按次付费不囤月费**：告别外币卡门槛和一堆闲置订阅，一个余额池用多少扣多少；调用前先报价，支持单次预算与 API Key 消费上限，不怕 Agent 刷爆额度。
+- 🎁 **新用户注册并验证邮箱即送 $1 免费体验额度**，先跑通再充值：👉 [立即体验 Anyuse](https://anyuse.app/?utm_source=clash-verge-rev)
+
 ---
 
 ## Features
@@ -108,11 +122,10 @@ pnpm run prebuild
 pnpm dev
 ```
 
-`pnpm dev` preserves the Development Channel's installed service state: an
-existing service is used, while a previously uninstalled service remains
-uninstalled and the app starts in Sidecar mode. Use `pnpm dev:service` to
-explicitly install or update the isolated development service before launch,
-or `pnpm dev:sidecar` to force the unprivileged Sidecar workflow.
+`pnpm dev` runs the desktop app in debug mode against the single Service
+channel: an installed service is reused, and an uninstalled one keeps the app
+in Sidecar mode. Debug sessions keep their profiles and settings in the
+isolated `.dev` application data directory.
 
 ## Contributions
 
@@ -139,7 +152,3 @@ your own device. See the [Privacy Policy](./PRIVACY.md) for details.
 ## License
 
 GPL-3.0 License. See [License here](./LICENSE) for details.
-> **Clash Verge Themes** is Wodecj's community fork based on Clash Verge Rev v2.5.8.
-> Background settings: Settings → Theme → Background image. See [development and packaging](DEVELOPMENT-Themes.md) and [license notices](NOTICE-Themes.md).
-> Downloads: https://github.com/Wodecj/ClashMetaForWindows/releases/latest
-

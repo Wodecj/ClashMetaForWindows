@@ -52,23 +52,23 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha | tr -d '\r')" = "$GITHUB_SHA"
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.21.0'
+          node-version: '26.15.0'
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: '1.99.0'
+          toolchain: '1.100.1'
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
           key: ${{ matrix.target }}
-      - run: npm install -g pnpm@12.10.0
+      - run: npm install -g pnpm@12.29.0
       - run: pnpm install --frozen-lockfile
       - name: Check frontend
         run: |
           pnpm typecheck
           pnpm exec eslint src/components/setting/mods/theme-viewer.tsx src/pages/_layout/hooks/use-custom-theme.ts src/utils/wallpaper.ts src/components/proxy/proxy-item.tsx src/components/proxy/proxy-item-mini.tsx src/components/proxy/proxy-chain.tsx src/components/profile/profile-box.tsx src/components/base/base-styled-text-field.tsx --max-warnings=0
       - name: Prepare sidecars and resources
-        run: pnpm prebuild ${{ matrix.target }}
+        run: pnpm run prebuild ${{ matrix.target }}
       - name: Build Windows installer
         run: node node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }} --bundles nsis -- --locked
       - name: Package sources and checksums
@@ -141,13 +141,13 @@ jobs:
           # Integrity pins from pnpm-lock.yaml. No project code or install scripts run in this job.
           get_cli() {
             local pkg=$1 hash=$2 dir="node_modules/@tauri-apps/$1"
-            curl -fsSL --retry 3 "https://registry.npmjs.org/@tauri-apps/$pkg/-/$pkg-2.12.1.tgz" -o cli.tgz
+            curl -fsSL --retry 3 "https://registry.npmjs.org/@tauri-apps/$pkg/-/$pkg-2.13.1.tgz" -o cli.tgz
             [[ "$(openssl dgst -sha512 -binary cli.tgz | openssl base64 -A)" == "$hash" ]]
             mkdir -p "$dir"
             tar -xzf cli.tgz -C "$dir" --strip-components=1
           }
-          get_cli cli 'kEDEiGzG+yAc5FeLxtXpES/VN+F2C8H0r4gDVtfRLKxT9np9101d9REG/Kgo2lr0hKi0IpDsODiHnU3+naOmLg=='
-          get_cli cli-linux-x64-gnu 'Z1QGPr49HJZMktu+Spu6Q1b/f9ANadXvqZZZt2645ua1x1ev6prOgp85eiGv2jRzohFEMLo6aJyaLjLUX5KIvA=='
+          get_cli cli 'vWZwWKQonYVj82KWxLXXfY4v6wao53t+yFaDvwe+widsox7UJ2yJlzM/RKPFRyjNABkg9RTG6m7QprmZuyHk7g=='
+          get_cli cli-linux-x64-gnu 'zwjFjOipdz2X6W9H77yCQGPVPrHy7qQheYKzVXXXoQR39IWsSqylgjgIZ+atq/HOoaEMyn5OxnhggHgjB7NgUg=='
           curl -fsSL --retry 3 https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz -o minisign.tar.gz
           echo 'a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  minisign.tar.gz' | sha256sum -c -
           tar -xzf minisign.tar.gz minisign-linux/x86_64/minisign
